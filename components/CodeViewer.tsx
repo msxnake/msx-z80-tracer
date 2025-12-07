@@ -1,5 +1,8 @@
+
 import React, { useEffect, useRef } from 'react';
 import { AppState, StepType } from '../types';
+import { getMSXInfo } from '../services/msxContext';
+import { BookOpen, Info } from 'lucide-react';
 
 interface CodeViewerProps {
   appState: AppState;
@@ -14,9 +17,10 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
   // Find the actual line number from the current step
   const currentStep = appState.analysis?.steps[appState.currentStepIndex];
   
-  // If we are "peeking" (Stepped In), that takes precedence for the visual
-  const activeLineNumber = appState.peekLine !== null 
-    ? appState.peekLine 
+  // Priority: Manual Line > Current Analysis Step
+  const isManualMode = appState.manualLine !== null;
+  const activeLineNumber = isManualMode 
+    ? appState.manualLine 
     : currentStep?.lineNumber;
 
   // Auto-scroll to active line
@@ -29,14 +33,39 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
     }
   }, [activeLineNumber]);
 
+  // --- MSX CONTEXT LOGIC ---
+  let msxInfo = null;
+  if (activeLineNumber && appState.code) {
+     const lineContent = lines[activeLineNumber - 1].trim();
+     // Extract potential operand (e.g. "CALL CHGMOD" -> "CHGMOD", "LD A,(CLIKSW)" -> "CLIKSW")
+     
+     // 1. Try to match specific instruction patterns
+     // Matches: CALL label, JP label, LD (label), etc.
+     const match = lineContent.match(/(?:CALL|JP|JR|LD|INC|DEC)\s+(?:.*,\s*)?\(?([a-zA-Z0-9_$]+)\)?/i);
+     
+     if (match) {
+        const targetRaw = match[1];
+        const targetUpper = targetRaw.toUpperCase();
+
+        // Check if it matches a known BIOS name or Sysvar directly
+        msxInfo = getMSXInfo(targetUpper);
+
+        // If not found, resolve via Symbol Table (if alias used, e.g. MY_CHGMOD EQU $005F)
+        if (!msxInfo && appState.analysis?.symbolTable && appState.analysis.symbolTable[targetUpper]) {
+           const address = appState.analysis.symbolTable[targetUpper];
+           msxInfo = getMSXInfo(address);
+        }
+     }
+  }
+
   return (
     <div className="flex-1 bg-[#1e1e1e] flex flex-col h-full overflow-hidden relative">
       {/* Tab/Title */}
       <div className="bg-[#252526] h-9 flex items-center px-4 border-b border-[#333]">
         <span className="text-xs text-gray-300 font-sans">Main.asm</span>
-        {appState.peekLine !== null && (
+        {isManualMode && (
           <span className="ml-4 text-[10px] text-purple-400 bg-purple-900/30 px-2 py-0.5 rounded border border-purple-500/30 animate-pulse">
-            INSIDE SUBROUTINE VIEW
+            MANUAL TRACING ACTIVE
           </span>
         )}
       </div>
@@ -44,7 +73,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
       {/* Code Area */}
       <div 
         ref={containerRef}
-        className="flex-1 overflow-auto font-mono text-sm leading-6 custom-scrollbar p-4"
+        className="flex-1 overflow-auto font-mono text-sm leading-6 custom-scrollbar p-4 relative"
       >
         {!appState.code ? (
           <div className="h-full flex flex-col items-center justify-center text-gray-600 select-none">
@@ -61,12 +90,12 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
             let textClass = isComment ? "text-green-600 italic" : "text-gray-300";
 
             if (isActive) {
-               // Special style for Step In (Peek)
-               if (appState.peekLine !== null) {
+               if (isManualMode) {
+                  // Manual Mode Highlight (Purple)
                   highlightClass = "bg-purple-900/60 border-l-4 border-purple-500";
                   textClass = "text-white";
                } else {
-                 // Standard Execution Styles
+                 // Standard Analysis Execution Styles
                  if (currentStep?.type === StepType.BUG_WARNING) {
                    highlightClass = "bg-red-900/40 border-l-2 border-red-500";
                    textClass = "text-white";
@@ -87,7 +116,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
               <div 
                 key={lineNumber} 
                 ref={(el) => { lineRefs.current[lineNumber] = el; }}
-                className={`flex hover:bg-[#2a2d2e] transition-colors duration-75 ${highlightClass}`}
+                className={`flex hover:bg-[#2a2d2e] transition-colors duration-75 group relative ${highlightClass}`}
               >
                 {/* Line Number */}
                 <span className="w-10 text-right mr-4 text-gray-600 select-none border-r border-[#333] pr-2 text-xs pt-[2px]">
@@ -95,26 +124,60 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
                 </span>
                 
                 {/* Line Content */}
-                <pre className={`whitespace-pre flex-1 ${textClass} font-mono`}>
+                <pre className={`whitespace-pre flex-1 ${textClass} font-mono z-10 relative`}>
                   {line}
                 </pre>
                 
                 {/* Inline Labels */}
-                {isActive && appState.peekLine !== null && (
+                {isActive && isManualMode && (
                    <span className="mr-4 text-xs bg-purple-700 text-white font-bold px-2 py-0.5 rounded self-center shadow-lg">
-                     ENTRY
+                     MANUAL
                    </span>
                 )}
-                {isActive && appState.peekLine === null && currentStep?.type === StepType.LOOP && (
+                {isActive && !isManualMode && currentStep?.type === StepType.LOOP && (
                    <span className="mr-4 text-xs bg-yellow-700 text-black font-bold px-2 py-0.5 rounded self-center opacity-80 animate-pulse">
                      LOOP
                    </span>
                 )}
-                {isActive && appState.peekLine === null && currentStep?.type === StepType.BUG_WARNING && (
-                   <span className="mr-4 text-xs bg-red-600 text-white font-bold px-2 py-0.5 rounded self-center">
-                     BUG?
-                   </span>
+                
+                {/* MSX INFO CARD OVERLAY */}
+                {isActive && msxInfo && (
+                   <div className="absolute left-[60%] top-0 z-50 transform translate-y-2 animate-fade-in-up">
+                      <div className={`shadow-2xl rounded-lg border p-3 w-80 backdrop-blur-md ${
+                          msxInfo.type === 'BIOS' 
+                            ? 'bg-blue-950/90 border-blue-400 text-blue-100' 
+                            : 'bg-green-950/90 border-green-400 text-green-100'
+                      }`}>
+                         <div className="flex items-center gap-2 mb-2 border-b border-white/20 pb-2">
+                            {msxInfo.type === 'BIOS' ? <BookOpen size={16} /> : <Info size={16} />}
+                            <span className="font-bold text-sm tracking-wide">{msxInfo.label}</span>
+                            <span className="text-xs font-mono opacity-70 ml-auto bg-black/30 px-1 rounded">
+                              ${msxInfo.address.toString(16).toUpperCase().padStart(4,'0')}
+                            </span>
+                         </div>
+                         <p className="text-xs mb-2 leading-relaxed font-sans">{msxInfo.description}</p>
+                         
+                         {msxInfo.inputs && (
+                           <div className="text-[10px] bg-black/20 p-1.5 rounded mb-1">
+                             <span className="font-bold opacity-70 block mb-0.5">INPUT:</span>
+                             <span className="font-mono">{msxInfo.inputs}</span>
+                           </div>
+                         )}
+                         {msxInfo.outputs && (
+                           <div className="text-[10px] bg-black/20 p-1.5 rounded">
+                             <span className="font-bold opacity-70 block mb-0.5">OUTPUT:</span>
+                             <span className="font-mono">{msxInfo.outputs}</span>
+                           </div>
+                         )}
+                         <div className={`absolute -left-2 top-3 w-4 h-4 transform rotate-45 border-l border-b ${
+                           msxInfo.type === 'BIOS' 
+                             ? 'bg-blue-900 border-blue-400' 
+                             : 'bg-green-900 border-green-400'
+                         }`}></div>
+                      </div>
+                   </div>
                 )}
+
               </div>
             );
           })
