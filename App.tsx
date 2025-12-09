@@ -4,8 +4,9 @@ import { Header } from './components/Header';
 import { ControlPanel } from './components/ControlPanel';
 import { CodeViewer } from './components/CodeViewer';
 import { AnalysisPanel } from './components/AnalysisPanel';
-import { AppState, AnalysisResult, StepType, ReachabilityResult } from './types';
+import { AppState, AnalysisResult, StepType, ReachabilityResult, NavigationSnapshot, Z80Flags } from './types';
 import { analyzeZ80Code, checkLabelReachability } from './services/geminiService';
+import { simulateLine } from './services/z80Simulator';
 
 const App: React.FC = () => {
   const [appState, setAppState] = useState<AppState>({
@@ -17,6 +18,10 @@ const App: React.FC = () => {
     currentStepIndex: 0,
     manualLine: null,
     callStack: [],
+    history: [],
+    liveRegA: 0,
+    liveFlags: { z: false, c: false, s: false },
+    liveMemory: {}
   });
 
   const handleFileUpload = (content: string, fileName: string) => {
@@ -28,22 +33,36 @@ const App: React.FC = () => {
       currentStepIndex: 0,
       manualLine: null,
       callStack: [],
-      error: null
+      history: [],
+      error: null,
+      liveRegA: 0,
+      liveFlags: { z: false, c: false, s: false },
+      liveMemory: {}
     }));
   };
 
   const handleAnalyze = async () => {
     if (!appState.code) return;
 
-    setAppState(prev => ({ ...prev, isLoading: true, error: null, manualLine: null, callStack: [] }));
+    setAppState(prev => ({ 
+        ...prev, isLoading: true, error: null, manualLine: null, 
+        callStack: [], history: [], liveRegA: 0, liveFlags: { z: false, c: false, s: false }, liveMemory: {} 
+    }));
 
     try {
       const result = await analyzeZ80Code(appState.code);
+      
+      const initialMem: { [name: string]: number } = {};
+      result.initialVariables.forEach(v => {
+          initialMem[v.name.toUpperCase()] = v.value;
+      });
+
       setAppState(prev => ({
         ...prev,
         isLoading: false,
         analysis: result,
-        currentStepIndex: 0
+        currentStepIndex: 0,
+        liveMemory: initialMem
       }));
     } catch (err: any) {
       setAppState(prev => ({
@@ -58,106 +77,170 @@ const App: React.FC = () => {
      return checkLabelReachability(appState.code, label);
   };
 
-  // Logic to find the next valid line of code (skipping comments/empty lines)
   const findNextInstructionLine = (startLine: number, lines: string[]): number | null => {
     for (let i = startLine; i < lines.length; i++) {
       const trimmed = lines[i].trim();
       if (trimmed && !trimmed.startsWith(';') && !trimmed.includes('EQU')) {
-        // If it's just a label "Label:", continue to next line
         if (trimmed.endsWith(':') && !trimmed.includes(' ')) {
            continue; 
         }
-        return i + 1; // Return 1-based line number
+        return i + 1;
       }
     }
     return null;
   };
 
+  const checkCondition = (cond: string, flags: Z80Flags): boolean => {
+      const c = cond.toUpperCase();
+      if (c === 'Z') return flags.z;
+      if (c === 'NZ') return !flags.z;
+      if (c === 'C') return flags.c;
+      if (c === 'NC') return !flags.c;
+      if (c === 'M') return flags.s; // Minus
+      if (c === 'P') return !flags.s; // Plus
+      return true; // Unconditional
+  };
+
   const handleStep = () => {
-    // 1. MANUAL MODE STEPPING
-    if (appState.manualLine !== null) {
-       const lines = appState.code.split('\n');
-       
-       // Check current line content before moving
-       const currentLineContent = lines[appState.manualLine - 1].trim();
-       const cleanContent = currentLineContent.split(';')[0].trim();
-       
-       // Auto Step-Out on RET
-       if (/^(RET|RETI|RETN)\b/i.test(cleanContent)) {
-         handleStepOut();
-         return;
-       }
-       
-       // Check for Unconditional Jump in Manual Mode (JP label or JR label)
-       // Matches: JP Label | JP NZ, Label (Conditional handled by falling through unless specific)
-       // We only auto-jump unconditional ones here for simplicity, or we could handle user intent.
-       // Regex for Unconditional: Start with JP/JR, whitespace, then NO comma until end or comment
-       const jumpMatch = cleanContent.match(/^(?:JP|JR)\s+([^,;]+)$/i);
-       
-       if (jumpMatch) {
-           const targetLabel = jumpMatch[1].trim(); 
-           
-           // A. Try Analysis Map first (if available) - Most accurate
-           if (appState.analysis && appState.analysis.labels) {
-               const targetLine = appState.analysis.labels[targetLabel.toUpperCase()];
-               if (targetLine) {
-                    setAppState(prev => ({ ...prev, manualLine: targetLine }));
-                    return;
-               }
-           }
-
-           // B. Scan file manually (Fallback)
-           const labelRegex = new RegExp(`^\\s*${targetLabel}:`, 'i');
-           for (let i = 0; i < lines.length; i++) {
-               const raw = lines[i].split(';')[0];
-               if (labelRegex.test(raw)) {
-                   setAppState(prev => ({ ...prev, manualLine: i + 1 }));
-                   return;
-               }
-           }
-       }
-
-       // Find next line (Default behavior for non-jumps or failed jumps)
-       const nextLine = findNextInstructionLine(appState.manualLine, lines);
-       
-       if (nextLine) {
-         setAppState(prev => ({ ...prev, manualLine: nextLine }));
-       }
-       return;
-    }
-
-    // 2. NORMAL FLOW STEPPING
-    if (!appState.analysis) return;
-    
     setAppState(prev => {
-      const currentStep = prev.analysis!.steps[prev.currentStepIndex];
-      let nextIndex = prev.currentStepIndex + 1;
+        // 1. SAVE HISTORY
+        const snapshot: NavigationSnapshot = {
+           currentStepIndex: prev.currentStepIndex,
+           manualLine: prev.manualLine,
+           callStack: prev.callStack,
+           liveRegA: prev.liveRegA,
+           liveFlags: { ...prev.liveFlags },
+           liveMemory: { ...prev.liveMemory }
+        };
+        const newHistory = [...prev.history, snapshot].slice(-10);
 
-      // Handle Jumps (Unconditional)
-      if (currentStep.type === StepType.JUMP) {
-           const isConditional = currentStep.operands.includes(',');
-           if (!isConditional) {
-               const targetLabel = currentStep.operands.trim().toUpperCase();
-               const targetLine = prev.analysis!.labels[targetLabel];
-               
-               if (targetLine) {
-                   // FIX: Find step >= targetLine (handles labels on separate lines from instruction)
-                   const jumpStepIndex = prev.analysis!.steps.findIndex(s => s.lineNumber >= targetLine);
-                   if (jumpStepIndex !== -1) {
-                       nextIndex = jumpStepIndex;
+        // 2. SIMULATE EXECUTION
+        const lines = prev.code.split('\n');
+        let lineToExecute = -1;
+        
+        if (prev.manualLine !== null) {
+            lineToExecute = prev.manualLine;
+        } else if (prev.analysis) {
+            const step = prev.analysis.steps[prev.currentStepIndex];
+            if (step) lineToExecute = step.lineNumber;
+        }
+
+        let newRegA = prev.liveRegA;
+        let newFlags = { ...prev.liveFlags };
+        let newMemory = { ...prev.liveMemory };
+
+        if (lineToExecute !== -1 && prev.analysis) {
+            const lineContent = lines[lineToExecute - 1];
+            const result = simulateLine(
+                lineContent, 
+                { regA: prev.liveRegA, flags: prev.liveFlags, memory: prev.liveMemory },
+                prev.analysis.symbolTable
+            );
+            newRegA = result.regA;
+            newFlags = result.flags;
+            newMemory = result.memory;
+        }
+
+        const nextStateBase = { 
+            ...prev, 
+            history: newHistory, 
+            liveRegA: newRegA, 
+            liveFlags: newFlags, 
+            liveMemory: newMemory 
+        };
+
+        // 3. MOVE POINTER (Handling Conditional Jumps)
+        
+        // --- MANUAL MODE ---
+        if (prev.manualLine !== null) {
+           const currentLineContent = lines[prev.manualLine - 1].trim();
+           const cleanContent = currentLineContent.split(';')[0].trim();
+           
+           if (/^(RET|RETI|RETN)\b/i.test(cleanContent)) {
+             if (prev.callStack.length === 0) return nextStateBase;
+             const newStack = [...prev.callStack];
+             const frame = newStack.pop();
+             if (!frame) return nextStateBase;
+             const nextLineAfterCall = findNextInstructionLine(frame.returnLine, lines);
+             return { ...nextStateBase, callStack: newStack, manualLine: nextLineAfterCall || frame.returnLine };
+           }
+           
+           const jumpMatch = cleanContent.match(/^(?:JP|JR)\s+(.*)$/i);
+           if (jumpMatch) {
+               const operands = jumpMatch[1].split(',').map(s => s.trim());
+               let targetLabel = '';
+               let shouldJump = true;
+
+               if (operands.length === 2) {
+                   // Conditional: JP Z, Label
+                   shouldJump = checkCondition(operands[0], prev.liveFlags); // Use PREV flags because simulateLine updated them for *after* this instruction, but JP tests flags *before* (actually JP doesn't change flags, CP does before it. But simulateLine executed the current line. Wait. CP sets flags. JP reads them. If the current line is JP, simulateLine does nothing to flags. So `newFlags` is correct).
+                   // Actually, if current line is "JP Z", simulateLine preserves flags. So we can use newFlags.
+                   targetLabel = operands[1];
+               } else {
+                   // Unconditional
+                   targetLabel = operands[0];
+               }
+
+               if (shouldJump) {
+                   if (prev.analysis && prev.analysis.labels) {
+                       const targetLine = prev.analysis.labels[targetLabel.toUpperCase()];
+                       if (targetLine) {
+                            return { ...nextStateBase, manualLine: targetLine };
+                       }
+                   }
+                   // Fallback regex lookup
+                   const labelRegex = new RegExp(`^\\s*${targetLabel}:`, 'i');
+                   for (let i = 0; i < lines.length; i++) {
+                       const raw = lines[i].split(';')[0];
+                       if (labelRegex.test(raw)) {
+                           return { ...nextStateBase, manualLine: i + 1 };
+                       }
                    }
                }
+               // If shouldJump is false, we just fall through to next line
            }
-      }
 
-      // Safeguard bounds
-      if (nextIndex < (prev.analysis?.steps.length || 0)) {
-        return { ...prev, currentStepIndex: nextIndex };
-      }
-      return prev;
+           const nextLine = findNextInstructionLine(prev.manualLine, lines);
+           if (nextLine) return { ...nextStateBase, manualLine: nextLine };
+           return nextStateBase;
+        }
+
+        // --- ANALYSIS MODE ---
+        if (!prev.analysis) return prev;
+        const currentStep = prev.analysis!.steps[prev.currentStepIndex];
+        let nextIndex = prev.currentStepIndex + 1;
+
+        if (currentStep.type === StepType.JUMP) {
+            const parts = currentStep.operands.split(',').map(s => s.trim());
+            let targetLabel = '';
+            let shouldJump = true;
+
+            if (parts.length === 2) {
+                // Conditional
+                shouldJump = checkCondition(parts[0], prev.liveFlags); // Check Flags
+                targetLabel = parts[1];
+            } else {
+                targetLabel = parts[0];
+            }
+
+            if (shouldJump) {
+                const targetLabelUpper = targetLabel.toUpperCase();
+                const targetLine = prev.analysis!.labels[targetLabelUpper];
+                if (targetLine) {
+                    const jumpStepIndex = prev.analysis!.steps.findIndex(s => s.lineNumber >= targetLine);
+                    if (jumpStepIndex !== -1) {
+                        nextIndex = jumpStepIndex;
+                    }
+                }
+            }
+        }
+
+        if (nextIndex < (prev.analysis?.steps.length || 0)) {
+            return { ...nextStateBase, currentStepIndex: nextIndex };
+        }
+        return nextStateBase;
     });
 
-    // Auto-scroll logic
     setTimeout(() => {
        const element = document.getElementById(`step-${appState.currentStepIndex}`); 
        if(element) element.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -165,47 +248,33 @@ const App: React.FC = () => {
   };
 
   const handleStepIn = () => {
-    // Determine the target label.
     let labelToFind = '';
     let currentLineNum = 0;
 
     const lines = appState.code.split('\n');
 
     if (appState.manualLine !== null) {
-       // Manual Mode
        currentLineNum = appState.manualLine;
        const lineContent = lines[currentLineNum - 1].split(';')[0].trim();
-       
-       // Regex for CALL or Jump with condition: "CALL NZ, label" or "JP NZ, label" or just "CALL label"
        const match = lineContent.match(/(?:CALL|JP|JR)\s+(?:.*,\s*)?([A-Za-z0-9_]+)/i);
-       
-       if (match) {
-         labelToFind = match[1].trim();
-       } else {
-         return; 
-       }
+       if (match) labelToFind = match[1].trim();
+       else return; 
     } else if (appState.analysis) {
-       // Normal Flow Mode
        const currentStep = appState.analysis.steps[appState.currentStepIndex];
        currentLineNum = currentStep.lineNumber;
-       
        if (currentStep.type === StepType.CALL || currentStep.type === StepType.JUMP) {
           const operands = currentStep.operands.split(',');
           labelToFind = operands[operands.length - 1].trim();
-       } else {
-          return;
-       }
+       } else return;
     }
 
     if (!labelToFind) return;
 
-    // A. Use Analysis Map (Best)
     let foundLine = -1;
     if (appState.analysis && appState.analysis.labels[labelToFind.toUpperCase()]) {
         foundLine = appState.analysis.labels[labelToFind.toUpperCase()];
     } 
     else {
-        // B. Manual Scan Fallback
         const labelRegex = new RegExp(`^\\s*${labelToFind}:`, 'i');
         for (let i = 0; i < lines.length; i++) {
             const cleanLine = lines[i].split(';')[0];
@@ -217,9 +286,16 @@ const App: React.FC = () => {
     }
 
     if (foundLine !== -1) {
-      // PUSH to Stack
       setAppState(prev => ({
         ...prev,
+        history: [...prev.history, {
+            currentStepIndex: prev.currentStepIndex,
+            manualLine: prev.manualLine,
+            callStack: prev.callStack,
+            liveRegA: prev.liveRegA,
+            liveFlags: { ...prev.liveFlags },
+            liveMemory: { ...prev.liveMemory }
+        }].slice(-10),
         callStack: [
           ...prev.callStack,
           {
@@ -228,10 +304,8 @@ const App: React.FC = () => {
             subroutineName: labelToFind
           }
         ],
-        manualLine: foundLine // Switch to manual mode at target
+        manualLine: foundLine
       }));
-    } else {
-      console.warn(`Label '${labelToFind}' not found.`);
     }
   };
 
@@ -239,59 +313,101 @@ const App: React.FC = () => {
     if (appState.callStack.length === 0) return;
 
     setAppState(prev => {
+       const snapshot: NavigationSnapshot = {
+           currentStepIndex: prev.currentStepIndex,
+           manualLine: prev.manualLine,
+           callStack: prev.callStack,
+           liveRegA: prev.liveRegA,
+           liveFlags: { ...prev.liveFlags },
+           liveMemory: { ...prev.liveMemory }
+       };
+       const newHistory = [...prev.history, snapshot].slice(-10);
+
        const newStack = [...prev.callStack];
        const frame = newStack.pop();
-       
        if (!frame) return prev;
 
-       // If we return, we return to the line AFTER the call.
        const lines = prev.code.split('\n');
        const nextLineAfterCall = findNextInstructionLine(frame.returnLine, lines);
 
        return {
          ...prev,
+         history: newHistory,
          callStack: newStack,
-         manualLine: nextLineAfterCall || frame.returnLine, // Go to next line after the call
+         manualLine: nextLineAfterCall || frame.returnLine, 
        };
     });
   };
 
+  const handleUndo = () => {
+    setAppState(prev => {
+        if (prev.history.length === 0) return prev;
+        
+        const previousState = prev.history[prev.history.length - 1];
+        const newHistory = prev.history.slice(0, -1);
+        
+        return {
+            ...prev,
+            history: newHistory,
+            currentStepIndex: previousState.currentStepIndex,
+            manualLine: previousState.manualLine,
+            callStack: previousState.callStack,
+            liveRegA: previousState.liveRegA,
+            liveFlags: previousState.liveFlags,
+            liveMemory: previousState.liveMemory
+        };
+    });
+  };
+
   const handleReset = () => {
-    setAppState(prev => ({ 
-      ...prev, 
-      currentStepIndex: 0, 
-      manualLine: null,
-      callStack: [] 
-    }));
+    setAppState(prev => {
+        const initialMem: { [name: string]: number } = {};
+        if (prev.analysis) {
+             prev.analysis.initialVariables.forEach(v => {
+                initialMem[v.name.toUpperCase()] = v.value;
+             });
+        }
+
+        return { 
+          ...prev, 
+          currentStepIndex: 0, 
+          manualLine: null,
+          callStack: [],
+          history: [],
+          liveRegA: 0,
+          liveFlags: { z: false, c: false, s: false },
+          liveMemory: initialMem
+        };
+    });
     setTimeout(() => {
         document.getElementById('step-0')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 100);
   };
 
-  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'z' && e.ctrlKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+      }
       if (e.key === 'F10' || (e.key === 'ArrowRight' && e.ctrlKey)) {
         e.preventDefault();
         handleStep();
       }
       if (e.key === 'F11') {
         e.preventDefault();
-        if (e.shiftKey) {
-           handleStepOut();
-        } else {
-           handleStepIn();
-        }
+        if (e.shiftKey) handleStepOut();
+        else handleStepIn();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [appState.analysis, appState.currentStepIndex, appState.manualLine, appState.callStack]);
+  }, [appState]);
 
   return (
     <div className="flex flex-col h-screen bg-[#111]">
       <Header />
-      
       <main className="flex-1 flex overflow-hidden">
         <ControlPanel 
           appState={appState} 
@@ -299,17 +415,14 @@ const App: React.FC = () => {
           onStep={handleStep}
           onStepIn={handleStepIn}
           onStepOut={handleStepOut}
+          onUndo={handleUndo}
           onReset={handleReset}
           onAnalyze={handleAnalyze}
           onCheckLabel={handleCheckLabel}
         />
-        
         <CodeViewer appState={appState} />
-        
         <AnalysisPanel appState={appState} />
       </main>
-
-      {/* Footer / Status Bar */}
       <footer className="h-6 bg-[#0078d7] text-white text-[10px] flex items-center px-4 justify-between select-none">
         <div className="flex gap-4">
           <span>MSX-DOS 2.20</span>

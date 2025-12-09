@@ -1,14 +1,15 @@
+
 import React, { useState } from 'react';
 import { AppState, StepType, MemoryVariable } from '../types';
-import { Activity, AlertCircle, Repeat, ArrowRight, Database, List } from 'lucide-react';
+import { Activity, AlertCircle, Repeat, ArrowRight, Database, List, Tag, Cpu, Flag } from 'lucide-react';
 
 interface AnalysisPanelProps {
   appState: AppState;
 }
 
 export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
-  const { analysis, currentStepIndex } = appState;
-  const [activeTab, setActiveTab] = useState<'LOG' | 'MEM'>('LOG');
+  const { analysis, currentStepIndex, liveRegA, liveFlags, liveMemory } = appState;
+  const [activeTab, setActiveTab] = useState<'LOG' | 'MEM' | 'CONST'>('LOG');
 
   if (!analysis) {
     return (
@@ -19,35 +20,21 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
     );
   }
 
-  // --- Calculate Memory State based on Current Step ---
-  // 1. Start with initial detected variables
-  const currentMemoryState: { [key: string]: MemoryVariable } = {};
-  
-  if (analysis.initialVariables) {
-    analysis.initialVariables.forEach(v => {
-      currentMemoryState[v.name] = { ...v };
-    });
-  }
-  
-  // 2. Replay steps from 0 to currentStepIndex to apply changes
-  for (let i = 0; i <= currentStepIndex; i++) {
-    const step = analysis.steps[i];
-    if (step.memoryChange) {
-      const existing = currentMemoryState[step.memoryChange.name];
-      currentMemoryState[step.memoryChange.name] = {
-        name: step.memoryChange.name,
-        value: step.memoryChange.value,
-        address: existing?.address || step.memoryChange.address, // Keep address if known
-        lastModifiedStepId: step.id
+  // --- MERGE STATIC VAR INFO WITH LIVE MEMORY ---
+  const memoryVariables = analysis.initialVariables.map(v => {
+      const upperName = v.name.toUpperCase();
+      const liveVal = liveMemory[upperName];
+      return {
+          ...v,
+          value: liveVal !== undefined ? liveVal : v.value,
+          isModified: liveVal !== undefined && liveVal !== v.value
       };
-    }
-  }
-
-  const memoryVariables = Object.values(currentMemoryState).sort((a, b) => {
-      // Sort by address if possible, else name
+  }).sort((a, b) => {
       if (a.address && b.address) return a.address.localeCompare(b.address);
       return a.name.localeCompare(b.name);
   });
+  
+  const constants = analysis.constants.sort((a, b) => a.name.localeCompare(b.name));
 
   const loopCount = analysis.steps.filter(s => s.type === StepType.LOOP).length;
   const bugCount = analysis.detectedBugs.length;
@@ -56,33 +43,70 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
   return (
     <div className="w-80 bg-[#111] border-l border-gray-800 flex flex-col h-full overflow-hidden">
       
+      {/* CPU REGISTERS VIEW */}
+      <div className="bg-[#1a1a1a] border-b border-gray-800 p-3">
+         <h3 className="text-[10px] font-bold text-gray-400 mb-2 uppercase flex items-center gap-1">
+             <Cpu size={12} /> CPU Registers (Z80)
+         </h3>
+         <div className="flex gap-2 mb-2">
+            <div className="flex-1 bg-black border border-gray-700 rounded p-1.5 flex justify-between items-center">
+               <span className="text-xs font-bold text-blue-400">A</span>
+               <div className="text-right">
+                  <div className="text-sm font-mono text-white font-bold">
+                      ${(liveRegA || 0).toString(16).toUpperCase().padStart(2,'0')}
+                  </div>
+                  <div className="text-[9px] text-gray-600 font-mono">
+                      {liveRegA || 0}
+                  </div>
+               </div>
+            </div>
+             <div className="flex-1 bg-black border border-gray-800 rounded p-1.5 flex justify-between items-center opacity-50">
+               <span className="text-xs font-bold text-gray-600">HL</span>
+               <div className="text-right">
+                  <div className="text-sm font-mono text-gray-500 font-bold">----</div>
+               </div>
+            </div>
+         </div>
+         
+         {/* FLAGS VIEW */}
+         <div className="bg-black border border-gray-800 rounded p-1.5 flex justify-between items-center">
+             <span className="text-[10px] font-bold text-gray-500 flex items-center gap-1"><Flag size={10}/> Flags</span>
+             <div className="flex gap-2 font-mono text-xs">
+                <span className={liveFlags?.z ? "text-yellow-400 font-bold" : "text-gray-700"}>Z</span>
+                <span className={liveFlags?.c ? "text-yellow-400 font-bold" : "text-gray-700"}>C</span>
+                <span className={liveFlags?.s ? "text-yellow-400 font-bold" : "text-gray-700"}>S</span>
+             </div>
+         </div>
+      </div>
+
       {/* Tabs */}
       <div className="flex border-b border-gray-800">
         <button 
           onClick={() => setActiveTab('LOG')}
           className={`flex-1 py-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${activeTab === 'LOG' ? 'text-blue-400 border-b-2 border-blue-500 bg-gray-900' : 'text-gray-500 hover:text-gray-300'}`}
+          title="Execution Log"
         >
-          <List size={14} /> EXECUTION LOG
+          <List size={14} /> LOG
         </button>
         <button 
           onClick={() => setActiveTab('MEM')}
           className={`flex-1 py-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${activeTab === 'MEM' ? 'text-green-400 border-b-2 border-green-500 bg-gray-900' : 'text-gray-500 hover:text-gray-300'}`}
+          title="RAM Variables"
         >
-          <Database size={14} /> MEMORY
+          <Database size={14} /> MEM
+        </button>
+        <button 
+          onClick={() => setActiveTab('CONST')}
+          className={`flex-1 py-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${activeTab === 'CONST' ? 'text-orange-400 border-b-2 border-orange-500 bg-gray-900' : 'text-gray-500 hover:text-gray-300'}`}
+          title="ROM Constants"
+        >
+          <Tag size={14} /> CONST
         </button>
       </div>
 
       {activeTab === 'LOG' ? (
-        /* Flow List */
         <div className="flex-1 overflow-y-auto custom-scrollbar p-0">
           <div className="p-4 space-y-3">
-             {/* General Review */}
-             <div className="mb-4 bg-gray-900 p-3 rounded border border-gray-800">
-                <h4 className="text-xs font-bold text-gray-400 mb-1 uppercase">Parser Info</h4>
-                <p className="text-xs text-gray-500 italic leading-snug">{analysis.generalReview}</p>
-             </div>
-
-             {/* Stats Row */}
              <div className="grid grid-cols-3 gap-2 mb-4">
                 <div className="bg-[#1a1a1a] p-2 rounded border border-gray-800 text-center">
                    <div className="text-lg font-bold text-yellow-500">{loopCount}</div>
@@ -97,8 +121,6 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
                    <div className="text-[10px] text-gray-500 uppercase">Bugs</div>
                 </div>
              </div>
-
-             <div className="h-px bg-gray-800 my-4"></div>
 
              <h3 className="text-xs font-bold text-gray-400 mb-2 uppercase tracking-wide">Flow Trace</h3>
              
@@ -138,32 +160,11 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
                      <div className="text-[10px] text-gray-400 truncate font-mono mb-1">
                        {step.operands}
                      </div>
-
-                     {/* Memory Change Indicator in Log */}
-                     {step.memoryChange && (
-                        <div className="text-[10px] text-green-400 font-mono mt-1 border-t border-gray-700 pt-1">
-                          RAM [{step.memoryChange.name}] ← ${step.memoryChange.value.toString(16).toUpperCase().padStart(2, '0')}
-                        </div>
-                     )}
-
-                     {step.registerA !== undefined && step.registerA !== null && isCurrent && (
-                        <div className="absolute right-2 top-2 text-[9px] text-gray-500 border border-gray-700 px-1 rounded">
-                           A:${step.registerA.toString(16).toUpperCase().padStart(2,'0')}
-                        </div>
-                     )}
                      
-                     {/* Badges */}
                      {step.type === 'LOOP' && (
                        <div className="flex items-center gap-1 text-[10px] text-yellow-500 bg-yellow-900/20 px-1.5 py-0.5 rounded w-fit mt-1">
                          <Repeat size={10} />
                          Loop
-                       </div>
-                     )}
-                     
-                     {step.type === 'BUG_WARNING' && (
-                       <div className="flex items-center gap-1 text-[10px] text-red-400 bg-red-900/20 px-1.5 py-0.5 rounded w-fit mt-1">
-                         <AlertCircle size={10} />
-                         Potential Bug
                        </div>
                      )}
                    </div>
@@ -172,14 +173,12 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
              </div>
           </div>
         </div>
-      ) : (
-        /* Memory View */
+      ) : activeTab === 'MEM' ? (
         <div className="flex-1 overflow-y-auto custom-scrollbar bg-[#0d0d0d]">
            {memoryVariables.length === 0 ? (
              <div className="p-8 text-center text-gray-600 flex flex-col items-center">
                <Database size={32} className="mb-3 opacity-20" />
                <p className="text-xs">No RAM variables detected.</p>
-               <p className="text-[10px] mt-2 opacity-50">Ensure variables are defined with ORG/DS/DB or EQU.</p>
              </div>
            ) : (
              <div className="p-4">
@@ -190,14 +189,13 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
                
                <div className="space-y-1">
                  {memoryVariables.map((variable) => {
-                   const isJustModified = analysis.steps[currentStepIndex]?.memoryChange?.name === variable.name;
-                   
+                   const isModified = variable.value !== (analysis.initialVariables.find(v=>v.name===variable.name)?.value || 0);
                    return (
                      <div 
                        key={variable.name} 
                        className={`flex items-center justify-between p-2 rounded border font-mono text-xs transition-colors ${
-                         isJustModified 
-                           ? 'bg-green-900/30 border-green-500' 
+                         isModified
+                           ? 'bg-green-900/20 border-green-800' 
                            : 'bg-[#1a1a1a] border-gray-800'
                        }`}
                      >
@@ -207,9 +205,8 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
                            <div className="text-[9px] text-gray-600">{variable.address}</div>
                          )}
                        </div>
-                       
                        <div className="flex flex-col items-end">
-                          <span className={`font-bold ${isJustModified ? 'text-green-400' : 'text-blue-300'}`}>
+                          <span className={`font-bold ${isModified ? 'text-green-400' : 'text-blue-300'}`}>
                             ${variable.value.toString(16).toUpperCase().padStart(2, '0')}
                           </span>
                           <span className="text-[9px] text-gray-500">
@@ -222,6 +219,42 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({ appState }) => {
                </div>
              </div>
            )}
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto custom-scrollbar bg-[#0d0d0d]">
+          {constants.length === 0 ? (
+             <div className="p-8 text-center text-gray-600 flex flex-col items-center">
+               <Tag size={32} className="mb-3 opacity-20" />
+               <p className="text-xs">No Constants detected.</p>
+             </div>
+          ) : (
+            <div className="p-4">
+              <div className="flex justify-between items-center mb-4">
+                <h3 className="text-xs font-bold text-orange-500 uppercase tracking-wide">Constants & ROM Labels</h3>
+                <span className="text-[10px] text-gray-500">{constants.length} items</span>
+              </div>
+              <div className="space-y-1">
+                {constants.map((constant) => (
+                  <div 
+                    key={constant.name} 
+                    className="flex items-center justify-between p-2 rounded border border-gray-800 bg-[#1a1a1a] font-mono text-xs hover:border-orange-900/50 transition-colors"
+                  >
+                    <div>
+                      <div className="font-bold text-gray-300">{constant.name}</div>
+                    </div>
+                    <div className="flex flex-col items-end">
+                       <span className="font-bold text-orange-300">
+                         {constant.hex}
+                       </span>
+                       <span className="text-[9px] text-gray-500">
+                         DEC: {constant.value}
+                       </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

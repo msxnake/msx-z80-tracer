@@ -1,5 +1,5 @@
 
-import { AnalysisResult, StepType, ExecutionStep, MemoryVariable, ReachabilityResult } from "../types";
+import { AnalysisResult, StepType, ExecutionStep, MemoryVariable, ReachabilityResult, Constant } from "../types";
 
 // Helper to sanitize operands
 const cleanOperands = (ops: string) => ops.split(';')[0].trim();
@@ -210,6 +210,9 @@ export const analyzeZ80Code = async (code: string): Promise<AnalysisResult> => {
       const variables: { [name: string]: number } = {}; // UpperName -> Address
       const variableOriginalNames: { [name: string]: string } = {}; // UpperName -> Original Name (for display)
       const initialVarValues: { [name: string]: number } = {}; // UpperName -> Initial Value (if DB)
+      
+      // Constants tracking (EQU values that are NOT RAM variables)
+      const definedConstants: { [name: string]: number } = {}; // UpperName -> Value
 
       let startLine = 0;
       let initLabel = '';
@@ -279,6 +282,7 @@ export const analyzeZ80Code = async (code: string): Promise<AnalysisResult> => {
              const val = parseValue(operandPart);
              if (val !== null) {
                 variables[normLabel] = val; // Store ALL variables/constants in symbol table
+                definedConstants[normLabel] = val; // Track as potential constant
              }
              return; // EQU doesn't consume memory space
           }
@@ -469,13 +473,23 @@ export const analyzeZ80Code = async (code: string): Promise<AnalysisResult> => {
         }
       });
 
+      // Process Results
       const initialVariables: MemoryVariable[] = Object.keys(variables)
-         .filter(normName => variables[normName] >= 0x8000) // Filter only RAM vars for memory view
+         .filter(normName => variables[normName] >= 0x8000) // RAM Variables
          .map(normName => ({
             name: variableOriginalNames[normName] || normName,
             address: `$${variables[normName].toString(16).toUpperCase()}`,
             value: initialVarValues[normName] || 0,
             lastModifiedStepId: -1
+         }));
+
+      // Constants are EQU definitions that are NOT in RAM area (or explicitly defined as EQUs < 8000)
+      const constants: Constant[] = Object.keys(definedConstants)
+         .filter(normName => definedConstants[normName] < 0x8000) // Filter out High RAM vars
+         .map(normName => ({
+            name: variableOriginalNames[normName] || normName,
+            value: definedConstants[normName],
+            hex: `$${definedConstants[normName].toString(16).toUpperCase()}`
          }));
 
       resolve({
@@ -485,6 +499,7 @@ export const analyzeZ80Code = async (code: string): Promise<AnalysisResult> => {
           : `Analysis started. Detected ${Object.keys(variables).length} symbols.`,
         detectedBugs: bugs,
         initialVariables,
+        constants,
         symbolTable: variables,
         labels: labelToLineMap 
       });

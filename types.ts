@@ -16,6 +16,12 @@ export interface MemoryVariable {
   lastModifiedStepId: number;
 }
 
+export interface Constant {
+  name: string;
+  value: number;
+  hex: string;
+}
+
 export interface ExecutionStep {
   id: number;
   lineNumber: number; // The visual line number in the source file
@@ -35,6 +41,7 @@ export interface AnalysisResult {
   generalReview: string;
   detectedBugs: string[];
   initialVariables: MemoryVariable[]; // Initial state of variables detected (usually 0)
+  constants: Constant[]; // Constants defined via EQU (usually ROM addresses or values)
   symbolTable: { [label: string]: number }; // Map of labels to Addresses (values)
   labels: { [label: string]: number }; // Map of labels to Line Numbers (source code)
 }
@@ -53,6 +60,22 @@ export interface ReachabilityResult {
   labelLine: number;
 }
 
+export interface Z80Flags {
+  z: boolean; // Zero Flag
+  c: boolean; // Carry Flag
+  s: boolean; // Sign Flag (Negative)
+}
+
+export interface NavigationSnapshot {
+  currentStepIndex: number;
+  manualLine: number | null;
+  callStack: StackFrame[];
+  // Snapshot of simulation state
+  liveRegA: number | null;
+  liveFlags: Z80Flags;
+  liveMemory: { [name: string]: number };
+}
+
 export interface AppState {
   code: string;
   fileName: string | null;
@@ -64,4 +87,12 @@ export interface AppState {
   // Recursive Navigation State
   manualLine: number | null; // If not null, we are stepping manually at this line number (off-road)
   callStack: StackFrame[]; // Stack history for Step In/Out
+  
+  // History for Undo
+  history: NavigationSnapshot[];
+
+  // Live Simulation State
+  liveRegA: number | null; // The current value of A (0-255)
+  liveFlags: Z80Flags; // CPU Flags
+  liveMemory: { [name: string]: number }; // Map of VariableName -> Value
 }

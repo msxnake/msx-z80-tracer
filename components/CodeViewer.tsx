@@ -1,8 +1,7 @@
-
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useMemo } from 'react';
 import { AppState, StepType } from '../types';
 import { getMSXInfo } from '../services/msxContext';
-import { BookOpen, Info } from 'lucide-react';
+import { BookOpen, Info, Tag } from 'lucide-react';
 
 interface CodeViewerProps {
   appState: AppState;
@@ -33,14 +32,23 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
     }
   }, [activeLineNumber]);
 
+  // Create a fast lookup map for constants
+  const constantMap = useMemo(() => {
+    const map = new Map<string, { hex: string, value: number }>();
+    if (appState.analysis?.constants) {
+        appState.analysis.constants.forEach(c => {
+            map.set(c.name, { hex: c.hex, value: c.value });
+        });
+    }
+    return map;
+  }, [appState.analysis]);
+
   // --- MSX CONTEXT LOGIC ---
   let msxInfo = null;
   if (activeLineNumber && appState.code) {
      const lineContent = lines[activeLineNumber - 1].trim();
-     // Extract potential operand (e.g. "CALL CHGMOD" -> "CHGMOD", "LD A,(CLIKSW)" -> "CLIKSW")
      
-     // 1. Try to match specific instruction patterns
-     // Matches: CALL label, JP label, LD (label), etc.
+     // 1. Try to match specific instruction patterns for BIOS/Vars
      const match = lineContent.match(/(?:CALL|JP|JR|LD|INC|DEC)\s+(?:.*,\s*)?\(?([a-zA-Z0-9_$]+)\)?/i);
      
      if (match) {
@@ -112,6 +120,23 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
                }
             }
 
+            // Find Constants in this line (for inline hints)
+            let lineConstants: { name: string, hex: string }[] = [];
+            if (!isComment && constantMap.size > 0) {
+                // Extract words
+                const words = line.split(/[^a-zA-Z0-9_]/).filter(Boolean);
+                // Filter out words that are definitions (followed by EQU or inside EQU line)
+                if (!line.toUpperCase().includes('EQU')) {
+                    const uniqueWords = Array.from(new Set(words));
+                    uniqueWords.forEach((w: string) => {
+                        const c = constantMap.get(w.toUpperCase());
+                        if (c) {
+                            lineConstants.push({ name: w, hex: c.hex });
+                        }
+                    });
+                }
+            }
+
             return (
               <div 
                 key={lineNumber} 
@@ -124,8 +149,20 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ appState }) => {
                 </span>
                 
                 {/* Line Content */}
-                <pre className={`whitespace-pre flex-1 ${textClass} font-mono z-10 relative`}>
+                <pre className={`whitespace-pre flex-1 ${textClass} font-mono z-10 relative flex items-center`}>
                   {line}
+                  
+                  {/* Inline Constant Hints */}
+                  {lineConstants.length > 0 && (
+                      <span className="ml-4 flex gap-2 select-none opacity-60">
+                          {lineConstants.map(c => (
+                              <span key={c.name} className="flex items-center gap-1 text-[10px] bg-gray-800 text-orange-300 px-1.5 rounded border border-gray-700">
+                                  <Tag size={8} />
+                                  {c.name}={c.hex}
+                              </span>
+                          ))}
+                      </span>
+                  )}
                 </pre>
                 
                 {/* Inline Labels */}

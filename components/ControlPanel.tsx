@@ -1,6 +1,6 @@
 
 import React, { useRef, useState } from 'react';
-import { Upload, SkipForward, RotateCcw, FileCode, AlertTriangle, Cpu, CornerDownRight, CornerUpLeft, Layers, Search, X, CheckCircle, XCircle } from 'lucide-react';
+import { Upload, SkipForward, RotateCcw, FileCode, AlertTriangle, Cpu, CornerDownRight, CornerUpLeft, Layers, Search, X, CheckCircle, XCircle, Undo2 } from 'lucide-react';
 import { AppState, StepType, ReachabilityResult } from '../types';
 
 interface ControlPanelProps {
@@ -9,6 +9,7 @@ interface ControlPanelProps {
   onStep: () => void;
   onStepIn: () => void;
   onStepOut: () => void;
+  onUndo: () => void;
   onReset: () => void;
   onAnalyze: () => void;
   onCheckLabel?: (label: string) => ReachabilityResult;
@@ -20,13 +21,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onStep, 
   onStepIn,
   onStepOut,
+  onUndo,
   onReset,
   onAnalyze,
   onCheckLabel
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  
-  // Dialog State
   const [showSearchDialog, setShowSearchDialog] = useState(false);
   const [searchLabel, setSearchLabel] = useState('');
   const [searchResult, setSearchResult] = useState<ReachabilityResult | null>(null);
@@ -60,26 +60,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const totalSteps = appState.analysis?.steps.length || 0;
   const isFinished = !appState.manualLine && appState.analysis && appState.currentStepIndex >= totalSteps - 1;
   
-  // Logic for enabling buttons
   const isManualMode = appState.manualLine !== null;
   const canStepIn = isManualMode 
-    ? true // In manual mode, we check line content in App logic, but button can be enabled to attempt
+    ? true 
     : currentStep?.type === StepType.CALL;
     
   const canStepOut = appState.callStack.length > 0;
+  const canUndo = appState.history.length > 0;
 
   return (
     <div className="w-80 bg-[#111] border-r border-gray-800 flex flex-col h-full overflow-y-auto relative">
       {/* File Loader */}
       <div className="p-6 border-b border-gray-800">
         <h2 className="text-sm font-semibold text-gray-300 mb-4 uppercase tracking-wider">Source Code</h2>
-        <input 
-          type="file" 
-          accept=".asm,.z80,.txt" 
-          ref={fileInputRef} 
-          className="hidden" 
-          onChange={handleFileChange}
-        />
+        <input type="file" accept=".asm,.z80,.txt" ref={fileInputRef} className="hidden" onChange={handleFileChange} />
         
         {!appState.fileName ? (
           <button 
@@ -95,12 +89,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <FileCode size={18} className="text-blue-400 flex-shrink-0" />
               <span className="text-sm truncate font-mono text-gray-200">{appState.fileName}</span>
             </div>
-            <button 
-              onClick={() => fileInputRef.current?.click()}
-              className="text-xs text-gray-400 hover:text-white underline"
-            >
-              Change
-            </button>
+            <button onClick={() => fileInputRef.current?.click()} className="text-xs text-gray-400 hover:text-white underline">Change</button>
           </div>
         )}
 
@@ -129,9 +118,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
       {/* Execution Controls */}
       <div className="p-6 flex-1">
-        <h2 className="text-sm font-semibold text-gray-300 mb-4 uppercase tracking-wider">
-          {isManualMode ? "Manual Debugger" : "Flow Debugger"}
-        </h2>
+        <div className="flex justify-between items-center mb-4">
+            <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider">
+               {isManualMode ? "Manual Debugger" : "Flow Debugger"}
+            </h2>
+            {/* Live Register Badge */}
+            <div className="bg-black border border-gray-700 px-2 py-0.5 rounded text-xs font-mono text-blue-400 font-bold" title="Accumulator A">
+                A:${(appState.liveRegA || 0).toString(16).toUpperCase().padStart(2, '0')}
+            </div>
+        </div>
         
         <div className="flex gap-2 mb-2">
           <button
@@ -142,21 +137,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 ? 'bg-purple-700 hover:bg-purple-600' 
                 : 'bg-green-700 hover:bg-green-600 disabled:opacity-30 disabled:hover:bg-green-700'
             }`}
-            title="Next Instruction (F10)"
           >
             <SkipForward size={20} />
             <span className="text-xs font-bold">STEP</span>
           </button>
-          
-          <button
-            onClick={onReset}
-            disabled={!appState.analysis}
-            className="w-16 bg-gray-800 hover:bg-gray-700 disabled:opacity-30 text-white rounded flex flex-col items-center justify-center gap-1 border border-gray-600 transition-all active:scale-95"
-            title="Reset Execution"
-          >
-            <RotateCcw size={18} />
-            <span className="text-[10px]">RST</span>
-          </button>
+
+          <div className="flex flex-col gap-2">
+            <button onClick={onUndo} disabled={!canUndo} className="w-16 flex-1 bg-gray-800 hover:bg-gray-700 disabled:opacity-30 text-white rounded flex flex-col items-center justify-center gap-0.5 border border-gray-600 transition-all active:scale-95">
+              <Undo2 size={16} className="text-yellow-500" />
+              <span className="text-[9px]">UNDO</span>
+            </button>
+            <button onClick={onReset} disabled={!appState.analysis} className="w-16 flex-1 bg-gray-800 hover:bg-gray-700 disabled:opacity-30 text-white rounded flex flex-col items-center justify-center gap-0.5 border border-gray-600 transition-all active:scale-95">
+              <RotateCcw size={16} />
+              <span className="text-[9px]">RST</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex gap-2 mb-6">
@@ -168,7 +163,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 ? 'bg-purple-900/50 border-purple-500 text-purple-200 hover:bg-purple-800/50 cursor-pointer shadow-[0_0_10px_rgba(168,85,247,0.2)]' 
                 : 'bg-gray-900 border-gray-800 text-gray-600 cursor-not-allowed'
             }`}
-            title="Step Into (F11) - Enter Subroutine"
           >
             <CornerDownRight size={16} />
             <span className="text-xs font-bold">IN</span>
@@ -182,14 +176,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 ? 'bg-orange-900/50 border-orange-500 text-orange-200 hover:bg-orange-800/50 cursor-pointer' 
                 : 'bg-gray-900 border-gray-800 text-gray-600 cursor-not-allowed'
             }`}
-            title="Step Out (Shift+F11) - Return to Caller"
           >
             <CornerUpLeft size={16} />
             <span className="text-xs font-bold">OUT</span>
           </button>
         </div>
 
-        {/* Call Stack Display */}
+        {/* Call Stack */}
         {appState.callStack.length > 0 && (
           <div className="mb-4 bg-[#0a0a0a] border border-gray-800 rounded p-3">
              <div className="flex items-center gap-2 mb-2 border-b border-gray-800 pb-2">
@@ -197,7 +190,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                <span className="text-xs font-bold text-gray-300 uppercase">Call Stack (Depth: {appState.callStack.length})</span>
              </div>
              <div className="space-y-1">
-               {/* Current Location (Top of stack conceptually is where we are, but user is looking at manualLine) */}
                 <div className="text-[10px] text-purple-300 font-mono pl-2 border-l-2 border-purple-500 truncate">
                   &gt; Current Execution
                 </div>
@@ -222,10 +214,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <span className="text-xs text-gray-600 mb-1">/ {totalSteps}</span>
               </div>
               <div className="w-full bg-gray-800 h-1 mt-2 rounded-full overflow-hidden">
-                <div 
-                  className="bg-blue-500 h-full transition-all duration-300" 
-                  style={{ width: `${((appState.currentStepIndex + 1) / totalSteps) * 100}%` }}
-                />
+                <div className="bg-blue-500 h-full transition-all duration-300" style={{ width: `${((appState.currentStepIndex + 1) / totalSteps) * 100}%` }} />
               </div>
             </div>
 
@@ -247,12 +236,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     </span>
                     <span className="text-xs font-mono text-gray-400">Line {currentStep.lineNumber}</span>
                   </div>
-                  <p className="text-sm font-medium text-gray-100 mb-1">
-                    {currentStep.opcode} {currentStep.operands}
-                  </p>
-                  <p className="text-xs text-gray-400 leading-relaxed">
-                    {currentStep.description}
-                  </p>
+                  <p className="text-sm font-medium text-gray-100 mb-1">{currentStep.opcode} {currentStep.operands}</p>
+                  <p className="text-xs text-gray-400 leading-relaxed">{currentStep.description}</p>
                 </div>
               </div>
             )}
@@ -291,13 +276,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                <h3 className="text-sm font-bold text-white flex items-center gap-2">
                  <Search size={16} /> Check Label Reachability
                </h3>
-               <button onClick={closeDialog} className="text-gray-400 hover:text-white">
-                 <X size={18} />
-               </button>
+               <button onClick={closeDialog} className="text-gray-400 hover:text-white"><X size={18} /></button>
              </div>
              
              <div className="bg-[#1a1a1a] rounded p-3 mb-4">
-               <label className="text-xs text-gray-500 block mb-1">Label Name (e.g., main_loop)</label>
+               <label className="text-xs text-gray-500 block mb-1">Label Name</label>
                <div className="flex gap-2">
                  <input 
                    type="text" 
@@ -308,12 +291,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                    placeholder="Enter label..."
                    autoFocus
                  />
-                 <button 
-                   onClick={executeLabelCheck}
-                   className="bg-blue-700 hover:bg-blue-600 text-white px-3 py-1 rounded text-xs font-bold"
-                 >
-                   CHECK
-                 </button>
+                 <button onClick={executeLabelCheck} className="bg-blue-700 hover:bg-blue-600 text-white px-3 py-1 rounded text-xs font-bold">CHECK</button>
                </div>
              </div>
              
@@ -325,46 +303,26 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     'bg-red-900/20 border-red-500/50'
                  }`}>
                     <div className="flex items-center gap-2 mb-2">
-                       {searchResult.isReachable ? (
-                         <CheckCircle size={18} className="text-green-500" />
-                       ) : searchResult.status === 'REFERENCED' ? (
-                         <AlertTriangle size={18} className="text-yellow-500" />
-                       ) : (
-                         <XCircle size={18} className={searchResult.status === 'NOT_FOUND' ? 'text-gray-400' : 'text-red-500'} />
-                       )}
-                       <span className={`font-bold text-sm ${
-                         searchResult.isReachable ? 'text-green-400' :
-                         searchResult.status === 'REFERENCED' ? 'text-yellow-400' :
-                         'text-red-400'
-                       }`}>
+                       {searchResult.isReachable ? <CheckCircle size={18} className="text-green-500" /> : <XCircle size={18} className="text-red-500" />}
+                       <span className={`font-bold text-sm ${searchResult.isReachable ? 'text-green-400' : 'text-red-400'}`}>
                          {searchResult.status.replace('_', ' ')}
                        </span>
                     </div>
-                    
                     <p className="text-xs text-gray-400 leading-relaxed mb-2">
-                       {searchResult.status === 'EXECUTED' && "This label is reachable via the execution flow."}
-                       {searchResult.status === 'DEAD_CODE' && "This label exists but is never jumped to or called."}
-                       {searchResult.status === 'REFERENCED' && "Label is used as data (LD/DW) but never executed as code."}
-                       {searchResult.status === 'NOT_FOUND' && "Label does not exist in the source code."}
+                       {searchResult.status === 'EXECUTED' && "Reachable."}
+                       {searchResult.status === 'DEAD_CODE' && "Dead code."}
+                       {searchResult.status === 'REFERENCED' && "Referenced but not executed."}
+                       {searchResult.status === 'NOT_FOUND' && "Not found."}
                     </p>
-
-                    <div className="text-[10px] text-gray-500 font-mono">
-                      Line: {searchResult.labelLine > 0 ? searchResult.labelLine : 'N/A'} | References: {searchResult.referenceCount}
-                    </div>
                  </div>
-                 
                  {searchResult.tracePath.length > 0 && (
                    <div className="bg-[#0a0a0a] rounded p-3 border border-gray-800">
                      <h4 className="text-[10px] text-gray-500 font-bold uppercase mb-2">Trace Path</h4>
                      <div className="flex flex-wrap gap-1">
                        {searchResult.tracePath.map((node, i) => (
                          <React.Fragment key={i}>
-                           <span className="text-[10px] bg-gray-800 text-gray-300 px-1.5 py-0.5 rounded font-mono">
-                             {node}
-                           </span>
-                           {i < searchResult.tracePath.length - 1 && (
-                             <span className="text-gray-600">→</span>
-                           )}
+                           <span className="text-[10px] bg-gray-800 text-gray-300 px-1.5 py-0.5 rounded font-mono">{node}</span>
+                           {i < searchResult.tracePath.length - 1 && <span className="text-gray-600">→</span>}
                          </React.Fragment>
                        ))}
                      </div>
